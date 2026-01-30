@@ -1,18 +1,19 @@
 use std::ops::Deref;
 
 use differential_dataflow::trace::implementations::BatchContainer;
+use timely::container::PushInto;
 
 use crate::index::Bm25Index;
-use crate::search::{Query, SearchResult};
 use crate::tokenize::Tokenize;
 
 /// A batch container that maintains a BM25 inverted index over its keys.
 #[derive(Debug, Clone)]
 pub struct Bm25Container<K> {
     /// Standard key storage
-    inner: Vec<K>,
+    pub(crate) inner: Vec<K>,
     /// BM25 inverted index for full-text search
-    index: Bm25Index,
+    pub(crate) index: Bm25Index,
+
     /// BM25 k1 parameter (term frequency saturation)
     k1: f32,
     /// BM25 b parameter (document length normalization)
@@ -35,7 +36,7 @@ impl<K> Bm25Container<K> {
     pub fn with_params(k1: f32, b: f32) -> Self {
         Bm25Container {
             inner: Vec::new(),
-            index: Bm25Index::new(),
+            index: Bm25Index::default(),
             k1,
             b,
         }
@@ -50,16 +51,6 @@ impl<K> Bm25Container<K> {
     pub fn b(&self) -> f32 {
         self.b
     }
-
-    /// Returns a reference to the BM25 index.
-    pub fn bm25_index(&self) -> &Bm25Index {
-        &self.index
-    }
-
-    /// Returns the number of documents in the container.
-    pub fn num_docs(&self) -> u32 {
-        self.index.num_docs
-    }
 }
 
 impl<K: Tokenize> Bm25Container<K> {
@@ -68,12 +59,10 @@ impl<K: Tokenize> Bm25Container<K> {
     pub fn build_index(&mut self) {
         self.index = Bm25Index::build(self.inner.iter());
     }
-}
 
-impl<K: Tokenize + Clone + Ord + 'static> Bm25Container<K> {
-    /// Searches the index and returns the top-k results.
-    pub fn search(&self, query: &Query, top_k: usize) -> Vec<SearchResult<&K>> {
-        crate::search::search(self, query, top_k)
+    /// Returns a reference to the BM25 index.
+    pub fn bm25_index(&self) -> &Bm25Index {
+        &self.index
     }
 }
 
@@ -82,6 +71,27 @@ impl<K> Deref for Bm25Container<K> {
 
     fn deref(&self) -> &Self::Target {
         &self.inner
+    }
+}
+
+impl<K> PushInto<K> for Bm25Container<K> {
+    #[inline]
+    fn push_into(&mut self, item: K) {
+        self.inner.push(item);
+    }
+}
+
+impl<K: Clone> PushInto<&K> for Bm25Container<K> {
+    #[inline]
+    fn push_into(&mut self, item: &K) {
+        self.inner.push(item.clone());
+    }
+}
+
+impl<K: Clone> PushInto<&&K> for Bm25Container<K> {
+    #[inline]
+    fn push_into(&mut self, item: &&K) {
+        self.inner.push((*item).clone());
     }
 }
 
@@ -113,7 +123,7 @@ impl<K: Clone + Ord + Tokenize + 'static> BatchContainer for Bm25Container<K> {
 
     fn clear(&mut self) {
         self.inner.clear();
-        self.index = Bm25Index::new();
+        self.index = Bm25Index::default();
     }
 
     fn with_capacity(size: usize) -> Self {
@@ -125,14 +135,6 @@ impl<K: Clone + Ord + Tokenize + 'static> BatchContainer for Bm25Container<K> {
     fn merge_capacity(cont1: &Self, cont2: &Self) -> Self {
         let mut result = Self::with_params(cont1.k1, cont1.b);
         result.inner.reserve(cont1.inner.len() + cont2.inner.len());
-
-        // Copy all keys from both containers
-        result.inner.extend(cont1.inner.iter().cloned());
-        result.inner.extend(cont2.inner.iter().cloned());
-
-        // Merge the indexes with proper doc_id offset
-        result.index = cont1.index.merge(&cont2.index);
-
         result
     }
 
@@ -148,51 +150,51 @@ impl<K: Clone + Ord + Tokenize + 'static> BatchContainer for Bm25Container<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use differential_dataflow::trace::implementations::BatchContainer;
 
     #[test]
     fn test_container_basic() {
         let mut container: Bm25Container<String> = Bm25Container::new();
-        container.push_own(&String::from("hello world"));
-        container.push_own(&String::from("foo bar"));
+        BatchContainer::push_own(&mut container, &String::from("hello world"));
+        BatchContainer::push_own(&mut container, &String::from("foo bar"));
         container.build_index();
 
+        assert_eq!(BatchContainer::len(&container), 2);
         assert_eq!(container.len(), 2);
-        assert_eq!(container.num_docs(), 2);
-        assert_eq!(container.index(0), "hello world");
-        assert_eq!(container.index(1), "foo bar");
+        assert_eq!(BatchContainer::index(&container, 0), "hello world");
+        assert_eq!(BatchContainer::index(&container, 1), "foo bar");
     }
 
     #[test]
     fn test_container_with_capacity() {
         let container: Bm25Container<String> = Bm25Container::with_capacity(100);
-        assert_eq!(container.len(), 0);
+        assert_eq!(BatchContainer::len(&container), 0);
     }
 
     #[test]
-    fn test_container_merge() {
+    fn test_container_merge_capacity() {
         let mut cont1: Bm25Container<String> = Bm25Container::new();
-        cont1.push_own(&String::from("hello world"));
-        cont1.push_own(&String::from("foo bar"));
+        BatchContainer::push_own(&mut cont1, &String::from("hello world"));
+        BatchContainer::push_own(&mut cont1, &String::from("foo bar"));
         cont1.build_index();
 
         let mut cont2: Bm25Container<String> = Bm25Container::new();
-        cont2.push_own(&String::from("hello baz"));
-        cont2.push_own(&String::from("qux quux"));
+        BatchContainer::push_own(&mut cont2, &String::from("hello baz"));
+        BatchContainer::push_own(&mut cont2, &String::from("qux quux"));
         cont2.build_index();
 
         let merged = Bm25Container::merge_capacity(&cont1, &cont2);
 
-        assert_eq!(merged.len(), 4);
-        assert_eq!(merged.num_docs(), 4);
+        // merge_capacity should return an empty container with reserved capacity
+        assert_eq!(BatchContainer::len(&merged), 0);
+        assert_eq!(merged.len(), 0);
 
-        // Verify keys
-        assert_eq!(merged.index(0), "hello world");
-        assert_eq!(merged.index(1), "foo bar");
-        assert_eq!(merged.index(2), "hello baz");
-        assert_eq!(merged.index(3), "qux quux");
+        // Verify capacity was reserved (at least enough for both containers)
+        assert!(merged.inner.capacity() >= cont1.len() + cont2.len());
 
-        // Verify index merged correctly
-        assert_eq!(merged.bm25_index().doc_frequency("hello"), 2);
+        // Verify BM25 parameters are preserved from cont1
+        assert_eq!(merged.k1(), cont1.k1());
+        assert_eq!(merged.b(), cont1.b());
     }
 
     #[test]
@@ -205,15 +207,15 @@ mod tests {
     #[test]
     fn test_clear() {
         let mut container: Bm25Container<String> = Bm25Container::new();
-        container.push_own(&String::from("hello world"));
+        BatchContainer::push_own(&mut container, &String::from("hello world"));
         container.build_index();
 
+        assert_eq!(BatchContainer::len(&container), 1);
         assert_eq!(container.len(), 1);
-        assert_eq!(container.num_docs(), 1);
 
-        container.clear();
+        BatchContainer::clear(&mut container);
 
+        assert_eq!(BatchContainer::len(&container), 0);
         assert_eq!(container.len(), 0);
-        assert_eq!(container.num_docs(), 0);
     }
 }

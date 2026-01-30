@@ -1,9 +1,8 @@
-pub mod tokenize;
-pub mod index;
 pub mod container;
+pub mod index;
+pub mod operators;
 pub mod search;
+pub mod tokenize;
 
-pub use tokenize::Tokenize;
-pub use index::{Bm25Index, Posting};
-pub use container::Bm25Container;
-pub use search::{Query, SearchResult};
+pub use operators::{Bm25Batcher, Bm25Builder, Bm25Search, Bm25Spine};
+pub use search::{Query, Score};

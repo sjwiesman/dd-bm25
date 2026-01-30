@@ -1,6 +1,6 @@
-use std::collections::HashMap;
-
 use crate::tokenize::Tokenize;
+use fst::Set;
+use std::collections::{BTreeMap, HashMap};
 
 /// A posting entry representing a document and its term frequency.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,13 +15,15 @@ pub struct Posting {
 #[derive(Debug, Clone)]
 pub struct Bm25Index {
     /// Mapping from terms to their posting lists
-    pub postings: HashMap<String, Vec<Posting>>,
+    pub postings: BTreeMap<String, Vec<Posting>>,
     /// Length (term count) of each document
     pub doc_lengths: Vec<u32>,
     /// Total number of documents in the index
     pub num_docs: u32,
     /// Average document length for BM25 normalization
     pub avg_doc_length: f32,
+
+    pub fst: Set<Vec<u8>>,
 }
 
 impl Default for Bm25Index {
@@ -34,10 +36,11 @@ impl Bm25Index {
     /// Creates an empty BM25 index.
     pub fn new() -> Self {
         Bm25Index {
-            postings: HashMap::new(),
+            postings: BTreeMap::new(),
             doc_lengths: Vec::new(),
             num_docs: 0,
             avg_doc_length: 0.0,
+            fst: Set::default(),
         }
     }
 
@@ -47,13 +50,13 @@ impl Bm25Index {
         K: Tokenize + 'a,
         I: Iterator<Item = &'a K>,
     {
-        let mut postings: HashMap<String, Vec<Posting>> = HashMap::new();
+        let mut postings: BTreeMap<String, Vec<Posting>> = BTreeMap::new();
         let mut doc_lengths: Vec<u32> = Vec::new();
         let mut total_length: u64 = 0;
 
         for (doc_id, key) in keys.enumerate() {
             // Count term frequencies for this document
-            let mut term_freqs: HashMap<&str, u32> = HashMap::new();
+            let mut term_freqs: HashMap<String, u32> = HashMap::new();
             let mut doc_length: u32 = 0;
 
             for term in key.tokenize() {
@@ -70,10 +73,7 @@ impl Bm25Index {
                     doc_id: doc_id as u32,
                     term_freq: freq,
                 };
-                postings
-                    .entry(term.to_lowercase())
-                    .or_default()
-                    .push(posting);
+                postings.entry(term).or_default().push(posting);
             }
         }
 
@@ -84,49 +84,14 @@ impl Bm25Index {
             0.0
         };
 
+        let fst = Set::from_iter(postings.keys().cloned()).unwrap();
+
         Bm25Index {
             postings,
             doc_lengths,
             num_docs,
             avg_doc_length,
-        }
-    }
-
-    /// Merges two indexes, offsetting doc_ids from the other index.
-    /// Returns a new combined index.
-    pub fn merge(&self, other: &Bm25Index) -> Bm25Index {
-        let offset = self.num_docs;
-
-        // Combine postings
-        let mut merged_postings: HashMap<String, Vec<Posting>> = self.postings.clone();
-
-        for (term, other_postings) in &other.postings {
-            let entry = merged_postings.entry(term.clone()).or_default();
-            for posting in other_postings {
-                entry.push(Posting {
-                    doc_id: posting.doc_id + offset,
-                    term_freq: posting.term_freq,
-                });
-            }
-        }
-
-        // Combine doc lengths
-        let mut merged_doc_lengths = self.doc_lengths.clone();
-        merged_doc_lengths.extend_from_slice(&other.doc_lengths);
-
-        let num_docs = self.num_docs + other.num_docs;
-        let total_length: u64 = merged_doc_lengths.iter().map(|&l| l as u64).sum();
-        let avg_doc_length = if num_docs > 0 {
-            total_length as f32 / num_docs as f32
-        } else {
-            0.0
-        };
-
-        Bm25Index {
-            postings: merged_postings,
-            doc_lengths: merged_doc_lengths,
-            num_docs,
-            avg_doc_length,
+            fst,
         }
     }
 
@@ -177,26 +142,6 @@ mod tests {
         assert_eq!(index.doc_frequency("hello"), 2);
         assert_eq!(index.doc_frequency("world"), 1);
         assert_eq!(index.doc_frequency("notfound"), 0);
-    }
-
-    #[test]
-    fn test_merge_indexes() {
-        let docs1 = vec![String::from("hello world"), String::from("foo bar")];
-        let docs2 = vec![String::from("hello baz"), String::from("qux")];
-
-        let index1 = Bm25Index::build(docs1.iter());
-        let index2 = Bm25Index::build(docs2.iter());
-
-        let merged = index1.merge(&index2);
-
-        assert_eq!(merged.num_docs, 4);
-        assert_eq!(merged.doc_lengths, vec![2, 2, 2, 1]);
-
-        // "hello" should appear in docs 0 (from index1) and 2 (from index2, offset by 2)
-        let hello_postings = merged.get_postings("hello").unwrap();
-        assert_eq!(hello_postings.len(), 2);
-        assert_eq!(hello_postings[0].doc_id, 0);
-        assert_eq!(hello_postings[1].doc_id, 2);
     }
 
     #[test]
