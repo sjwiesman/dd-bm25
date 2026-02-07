@@ -3,7 +3,7 @@ use differential_dataflow::operators::arrange::Arrange;
 use serde_json::json;
 use timely::dataflow::operators::{Inspect, Probe};
 
-use dd_bm25::{Bm25Batcher, Bm25Builder, Bm25Search, Bm25Spine, Query};
+use dd_bm25::{Bm25Batcher, Bm25Builder, Bm25Search, Bm25Spine};
 
 fn sample_orders() -> Vec<String> {
     vec![
@@ -404,8 +404,7 @@ fn main() {
                 Bm25Spine<String, (), u64, isize>,
             >();
 
-            let query = Query::new("exess");
-            let results = arranged.bm25_search(&query, 5);
+            let results = arranged.bm25_search("exess", 5);
 
             results.inner.inspect(|((key, _val, score), _time, diff)| {
                 println!("  Match: score={:.4}, diff={}, doc={}", score.0, diff, key);

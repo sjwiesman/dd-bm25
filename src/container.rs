@@ -4,15 +4,17 @@ use differential_dataflow::trace::implementations::BatchContainer;
 use timely::container::PushInto;
 
 use crate::index::Bm25Index;
-use crate::tokenize::Tokenize;
+use crate::tokenize::{DefaultTokenizer, Tokenizer};
 
 /// A batch container that maintains a BM25 inverted index over its keys.
 #[derive(Debug, Clone)]
-pub struct Bm25Container<K> {
+pub struct Bm25Container<K, T: Tokenizer = DefaultTokenizer> {
     /// Standard key storage
     pub(crate) inner: Vec<K>,
     /// BM25 inverted index for full-text search
     pub(crate) index: Bm25Index,
+    /// Tokenizer for processing text
+    pub(crate) tokenizer: T,
 
     /// BM25 k1 parameter (term frequency saturation)
     k1: f32,
@@ -20,23 +22,42 @@ pub struct Bm25Container<K> {
     b: f32,
 }
 
-impl<K> Default for Bm25Container<K> {
+impl<K> Default for Bm25Container<K, DefaultTokenizer> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<K> Bm25Container<K> {
-    /// Creates a new empty container with default BM25 parameters.
+impl<K> Bm25Container<K, DefaultTokenizer> {
+    /// Creates a new empty container with default BM25 parameters and default tokenizer.
     pub fn new() -> Self {
         Self::with_params(1.2, 0.75)
     }
 
-    /// Creates a new empty container with custom BM25 parameters.
+    /// Creates a new empty container with custom BM25 parameters and default tokenizer.
     pub fn with_params(k1: f32, b: f32) -> Self {
         Bm25Container {
             inner: Vec::new(),
             index: Bm25Index::default(),
+            tokenizer: DefaultTokenizer,
+            k1,
+            b,
+        }
+    }
+}
+
+impl<K, T: Tokenizer> Bm25Container<K, T> {
+    /// Creates a new empty container with a custom tokenizer and default BM25 parameters.
+    pub fn with_tokenizer(tokenizer: T) -> Self {
+        Self::with_tokenizer_and_params(tokenizer, 1.2, 0.75)
+    }
+
+    /// Creates a new empty container with a custom tokenizer and custom BM25 parameters.
+    pub fn with_tokenizer_and_params(tokenizer: T, k1: f32, b: f32) -> Self {
+        Bm25Container {
+            inner: Vec::new(),
+            index: Bm25Index::default(),
+            tokenizer,
             k1,
             b,
         }
@@ -51,13 +72,18 @@ impl<K> Bm25Container<K> {
     pub fn b(&self) -> f32 {
         self.b
     }
+
+    /// Returns a reference to the tokenizer.
+    pub fn tokenizer(&self) -> &T {
+        &self.tokenizer
+    }
 }
 
-impl<K: Tokenize> Bm25Container<K> {
+impl<K: AsRef<str>, T: Tokenizer> Bm25Container<K, T> {
     /// Builds the BM25 index from the current keys.
     /// Call this after all keys have been added.
     pub fn build_index(&mut self) {
-        self.index = Bm25Index::build(self.inner.iter());
+        self.index = Bm25Index::build(self.inner.iter(), &self.tokenizer);
     }
 
     /// Returns a reference to the BM25 index.
@@ -66,7 +92,7 @@ impl<K: Tokenize> Bm25Container<K> {
     }
 }
 
-impl<K> Deref for Bm25Container<K> {
+impl<K, T: Tokenizer> Deref for Bm25Container<K, T> {
     type Target = Vec<K>;
 
     fn deref(&self) -> &Self::Target {
@@ -74,28 +100,30 @@ impl<K> Deref for Bm25Container<K> {
     }
 }
 
-impl<K> PushInto<K> for Bm25Container<K> {
+impl<K, T: Tokenizer> PushInto<K> for Bm25Container<K, T> {
     #[inline]
     fn push_into(&mut self, item: K) {
         self.inner.push(item);
     }
 }
 
-impl<K: Clone> PushInto<&K> for Bm25Container<K> {
+impl<K: Clone, T: Tokenizer> PushInto<&K> for Bm25Container<K, T> {
     #[inline]
     fn push_into(&mut self, item: &K) {
         self.inner.push(item.clone());
     }
 }
 
-impl<K: Clone> PushInto<&&K> for Bm25Container<K> {
+impl<K: Clone, T: Tokenizer> PushInto<&&K> for Bm25Container<K, T> {
     #[inline]
     fn push_into(&mut self, item: &&K) {
         self.inner.push((*item).clone());
     }
 }
 
-impl<K: Clone + Ord + Tokenize + 'static> BatchContainer for Bm25Container<K> {
+impl<K: Clone + Ord + AsRef<str> + 'static, T: Tokenizer + Default> BatchContainer
+    for Bm25Container<K, T>
+{
     type Owned = K;
     type ReadItem<'a> = &'a K;
 
@@ -127,13 +155,14 @@ impl<K: Clone + Ord + Tokenize + 'static> BatchContainer for Bm25Container<K> {
     }
 
     fn with_capacity(size: usize) -> Self {
-        let mut container = Self::new();
+        let mut container = Self::with_tokenizer(T::default());
         container.inner.reserve(size);
         container
     }
 
     fn merge_capacity(cont1: &Self, cont2: &Self) -> Self {
-        let mut result = Self::with_params(cont1.k1, cont1.b);
+        let mut result =
+            Self::with_tokenizer_and_params(cont1.tokenizer.clone(), cont1.k1, cont1.b);
         result.inner.reserve(cont1.inner.len() + cont2.inner.len());
         result
     }
@@ -217,5 +246,20 @@ mod tests {
 
         assert_eq!(BatchContainer::len(&container), 0);
         assert_eq!(container.len(), 0);
+    }
+
+    #[test]
+    fn test_custom_tokenizer() {
+        use crate::tokenize::SimpleTokenizer;
+
+        let mut container: Bm25Container<String, SimpleTokenizer> =
+            Bm25Container::with_tokenizer(SimpleTokenizer);
+        BatchContainer::push_own(&mut container, &String::from("hello, world!"));
+        container.build_index();
+
+        // SimpleTokenizer preserves punctuation
+        let index = container.bm25_index();
+        assert!(index.get_postings("hello,").is_some());
+        assert!(index.get_postings("world!").is_some());
     }
 }

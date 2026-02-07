@@ -1,6 +1,6 @@
-use crate::tokenize::Tokenize;
+use crate::tokenize::Tokenizer;
 use fst::Set;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 /// A posting entry representing a document and its term frequency.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,7 +15,7 @@ pub struct Posting {
 #[derive(Debug, Clone)]
 pub struct Bm25Index {
     /// Mapping from terms to their posting lists
-    pub postings: BTreeMap<String, Vec<Posting>>,
+    pub postings: HashMap<String, Vec<Posting>>,
     /// Length (term count) of each document
     pub doc_lengths: Vec<u32>,
     /// Total number of documents in the index
@@ -36,7 +36,7 @@ impl Bm25Index {
     /// Creates an empty BM25 index.
     pub fn new() -> Self {
         Bm25Index {
-            postings: BTreeMap::new(),
+            postings: HashMap::new(),
             doc_lengths: Vec::new(),
             num_docs: 0,
             avg_doc_length: 0.0,
@@ -44,13 +44,14 @@ impl Bm25Index {
         }
     }
 
-    /// Builds a BM25 index from an iterator of tokenizable keys.
-    pub fn build<'a, K, I>(keys: I) -> Self
+    /// Builds a BM25 index from an iterator of keys that can be converted to strings.
+    pub fn build<'a, K, I, T>(keys: I, tokenizer: &T) -> Self
     where
-        K: Tokenize + 'a,
+        K: AsRef<str> + 'a,
         I: Iterator<Item = &'a K>,
+        T: Tokenizer,
     {
-        let mut postings: BTreeMap<String, Vec<Posting>> = BTreeMap::new();
+        let mut postings: HashMap<String, Vec<Posting>> = HashMap::new();
         let mut doc_lengths: Vec<u32> = Vec::new();
         let mut total_length: u64 = 0;
 
@@ -59,7 +60,7 @@ impl Bm25Index {
             let mut term_freqs: HashMap<String, u32> = HashMap::new();
             let mut doc_length: u32 = 0;
 
-            for term in key.tokenize() {
+            for term in tokenizer.tokenize(key.as_ref()) {
                 *term_freqs.entry(term).or_insert(0) += 1;
                 doc_length += 1;
             }
@@ -84,7 +85,10 @@ impl Bm25Index {
             0.0
         };
 
-        let fst = Set::from_iter(postings.keys().cloned()).unwrap();
+        // FST requires sorted keys, so collect and sort them
+        let mut sorted_keys: Vec<_> = postings.keys().cloned().collect();
+        sorted_keys.sort();
+        let fst = Set::from_iter(sorted_keys).unwrap();
 
         Bm25Index {
             postings,
@@ -96,16 +100,18 @@ impl Bm25Index {
     }
 
     /// Returns the document frequency (number of documents containing the term).
+    /// Note: Term must be pre-normalized (lowercased) - use tokenizer for normalization.
     pub fn doc_frequency(&self, term: &str) -> u32 {
         self.postings
-            .get(&term.to_lowercase())
+            .get(term)
             .map(|p| p.len() as u32)
             .unwrap_or(0)
     }
 
     /// Returns the posting list for a term.
+    /// Note: Term must be pre-normalized (lowercased) - use tokenizer for normalization.
     pub fn get_postings(&self, term: &str) -> Option<&Vec<Posting>> {
-        self.postings.get(&term.to_lowercase())
+        self.postings.get(term)
     }
 
     /// Returns the length of a document.
@@ -117,6 +123,7 @@ impl Bm25Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tokenize::DefaultTokenizer;
 
     #[test]
     fn test_build_index() {
@@ -126,7 +133,8 @@ mod tests {
             String::from("bar baz"),
         ];
 
-        let index = Bm25Index::build(docs.iter());
+        let tokenizer = DefaultTokenizer;
+        let index = Bm25Index::build(docs.iter(), &tokenizer);
 
         assert_eq!(index.num_docs, 3);
         assert_eq!(index.doc_lengths, vec![2, 2, 2]);
@@ -147,7 +155,8 @@ mod tests {
     #[test]
     fn test_empty_index() {
         let docs: Vec<String> = vec![];
-        let index = Bm25Index::build(docs.iter());
+        let tokenizer = DefaultTokenizer;
+        let index = Bm25Index::build(docs.iter(), &tokenizer);
 
         assert_eq!(index.num_docs, 0);
         assert_eq!(index.avg_doc_length, 0.0);
@@ -157,10 +166,11 @@ mod tests {
     #[test]
     fn test_case_insensitive() {
         let docs = vec![String::from("Hello WORLD"), String::from("hello world")];
-        let index = Bm25Index::build(docs.iter());
+        let tokenizer = DefaultTokenizer;
+        let index = Bm25Index::build(docs.iter(), &tokenizer);
 
-        // Both should match "hello" regardless of case
-        let hello_postings = index.get_postings("HELLO").unwrap();
+        // Tokenizer normalizes to lowercase during indexing, so queries must also be lowercase
+        let hello_postings = index.get_postings("hello").unwrap();
         assert_eq!(hello_postings.len(), 2);
     }
 }
