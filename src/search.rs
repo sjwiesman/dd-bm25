@@ -25,6 +25,29 @@ impl Ord for Score {
     }
 }
 
+/// Calculates the IDF (Inverse Document Frequency) component of BM25.
+pub(crate) fn calculate_idf(num_docs: u32, doc_freq: u32) -> f32 {
+    let n = num_docs as f32;
+    let df = doc_freq as f32;
+    ((n - df + 0.5) / (df + 0.5) + 1.0).ln()
+}
+
+/// Calculates the TF (Term Frequency) component of BM25.
+pub(crate) fn calculate_tf(
+    term_freq: u32,
+    doc_length: u32,
+    avg_doc_length: f32,
+    k1: f32,
+    b: f32,
+) -> f32 {
+    if avg_doc_length == 0.0 {
+        return 0.0;
+    }
+    let tf = term_freq as f32;
+    let dl = doc_length as f32;
+    (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avg_doc_length))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -36,5 +59,12 @@ mod tests {
         assert!(a < b);
         assert!(b > a);
         assert_eq!(Score(1.0), Score(1.0));
+    }
+
+    #[test]
+    fn test_idf_calculation() {
+        // With N=10, df=2: ln((10 - 2 + 0.5) / (2 + 0.5) + 1) = ln(8.5/2.5 + 1) = ln(4.4)
+        let idf = calculate_idf(10, 2);
+        assert!((idf - 1.4816).abs() < 0.001);
     }
 }

@@ -117,7 +117,7 @@ impl<K: Clone, T: Tokenizer> PushInto<&K> for Bm25Container<K, T> {
 impl<K: Clone, T: Tokenizer> PushInto<&&K> for Bm25Container<K, T> {
     #[inline]
     fn push_into(&mut self, item: &&K) {
-        self.inner.push((*item).clone());
+        self.inner.push_into(item);
     }
 }
 
@@ -135,10 +135,6 @@ impl<K: Clone + Ord + AsRef<str> + 'static, T: Tokenizer + Default> BatchContain
     #[inline(always)]
     fn clone_onto<'a>(item: Self::ReadItem<'a>, other: &mut Self::Owned) {
         other.clone_from(item);
-    }
-
-    fn reborrow<'b, 'a: 'b>(item: Self::ReadItem<'a>) -> Self::ReadItem<'b> {
-        item
     }
 
     fn push_ref(&mut self, item: Self::ReadItem<'_>) {
@@ -165,6 +161,10 @@ impl<K: Clone + Ord + AsRef<str> + 'static, T: Tokenizer + Default> BatchContain
             Self::with_tokenizer_and_params(cont1.tokenizer.clone(), cont1.k1, cont1.b);
         result.inner.reserve(cont1.inner.len() + cont2.inner.len());
         result
+    }
+
+    fn reborrow<'b, 'a: 'b>(item: Self::ReadItem<'a>) -> Self::ReadItem<'b> {
+        item
     }
 
     fn index(&self, index: usize) -> Self::ReadItem<'_> {

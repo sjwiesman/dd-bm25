@@ -3,7 +3,7 @@ use differential_dataflow::operators::arrange::Arrange;
 use serde_json::json;
 use timely::dataflow::operators::{Inspect, Probe};
 
-use dd_bm25::{Bm25Batcher, Bm25Builder, Bm25Search, Bm25Spine};
+use dd_bm25::{Bm25Batcher, Bm25Builder, Bm25Search, Bm25Spine, Query};
 
 fn sample_orders() -> Vec<String> {
     vec![
@@ -392,7 +392,15 @@ fn sample_orders() -> Vec<String> {
 }
 
 fn main() {
-    timely::execute_from_args(std::env::args(), |worker| {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 {
+        eprintln!("Usage: {} <query_json>", args[0]);
+        std::process::exit(1);
+    }
+    let query: Query = serde_json::from_str(&args[1]).expect("invalid query JSON");
+
+    let timely_args = std::iter::once(args[0].clone()).chain(args[2..].iter().cloned());
+    timely::execute_from_args(timely_args, move |worker| {
         let probe = timely::dataflow::operators::probe::Handle::new();
 
         let mut input = worker.dataflow::<u64, _, _>(|scope| {
@@ -404,7 +412,7 @@ fn main() {
                 Bm25Spine<String, (), u64, isize>,
             >();
 
-            let results = arranged.bm25_search("exess", 5);
+            let results = arranged.bm25_search(&query);
 
             results.inner.inspect(|((key, _val, score), _time, diff)| {
                 println!("  Match: score={:.4}, diff={}, doc={}", score.0, diff, key);
@@ -421,6 +429,7 @@ fn main() {
         let mut order_index = 0;
 
         println!("Starting insert/retract loop (Ctrl+C to stop)...\n");
+        println!("\nSearch results for query: {:?}", query);
 
         loop {
             // Insert a batch of orders
@@ -436,14 +445,11 @@ fn main() {
             input.flush();
             worker.step_while(|| probe.less_than(&time));
 
-            println!("\nSearch results for 'exess' w/ edit distance 5:");
-
             // Retract some older orders if we have enough
             if inserted.len() > 8 {
                 time += 1;
                 for _ in 0..2 {
                     if let Some(order) = inserted.first().cloned() {
-                        println!("  - {}", order);
                         input.remove((order.clone(), ()));
                         inserted.remove(0);
                     }
@@ -455,7 +461,7 @@ fn main() {
             }
 
             // Small delay to make output readable
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            std::thread::sleep(std::time::Duration::from_millis(500));
         }
     })
     .unwrap();
